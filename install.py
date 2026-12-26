@@ -43,16 +43,16 @@ def can_install_for_all_users() -> tuple[bool, str]:
         try:
             is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
         except Exception as exc:
-            return False, f"管理者権限の確認に失敗したよ ({exc})"
-        return (True, "管理者権限あり") if is_admin else (False, "管理者権限なし")
+            return False, f"管理者権限の確認に失敗しました ({exc})"
+        return (True, "管理者権限として実行されています。") if is_admin else (False, "管理者権限として実行されていません。")
 
     if is_termux():
-        return False, "Termux 環境では全ユーザー配置は非対応だよ"
+        return False, "Termux 環境では全ユーザー配置は非対応です。"
 
     geteuid = getattr(os, "geteuid", None)
     if callable(geteuid) and geteuid() == 0:
-        return True, "root 権限あり"
-    return False, "root 権限なし"
+        return True, "root 権限として実行されています。"
+    return False, "root 権限として実行されていません。"
 
 
 def default_paths(scope: str) -> tuple[Path, Path]:
@@ -83,7 +83,7 @@ def ask_choice(prompt: str, choices: list[str]) -> str:
         key = raw.lower()
         if key in lower_map:
             return lower_map[key]
-        print(f"  入力できるのは {', '.join(choices)} だよ。")
+        print(f"  入力できるのは {', '.join(choices)} です。")
 
 
 def ask_yes_no(question: str, default: bool = False) -> bool:
@@ -96,7 +96,7 @@ def ask_yes_no(question: str, default: bool = False) -> bool:
             return True
         if ans in ("n", "no"):
             return False
-        print("  y か n で答えてね。")
+        print("　返答が無効です。 y か n で答えてください。")
 
 
 def ask_text(question: str, default: str) -> str:
@@ -112,7 +112,7 @@ def fetch_source(source_mode: str, url: str) -> bytes:
     local_file = Path(__file__).resolve().parent / "audio_player.py"
     if source_mode == "local":
         if not local_file.is_file():
-            raise FileNotFoundError(f"同梱の audio_player.py が見つからないよ: {local_file}")
+            raise FileNotFoundError(f"同梱の audio_player.py が見つかりませんでした: {local_file}")
         return local_file.read_bytes()
     with urllib.request.urlopen(url, timeout=15) as resp:
         return resp.read()
@@ -130,7 +130,7 @@ def perform_install(
         allowed, reason = can_install_for_all_users()
         if not allowed:
             raise PermissionDeniedError(
-                f"All ユーザーへのインストールは権限不足でできないよ ({reason})"
+                f"All ユーザーへのインストールは権限不足の為、配置できません。 ({reason})"
             )
 
     print("\n[1/3] ソース取得中...")
@@ -142,7 +142,7 @@ def perform_install(
     if make_backup and script_dest.exists():
         bak = script_dest.with_suffix(".py.bak")
         shutil.copy2(script_dest, bak)
-        print(f"  バックアップ作ったよ: {bak}")
+        print(f"  バックアップを作成しました: {bak}")
 
     print("[2/3] 本体配置中...")
     tmp = script_dest.with_suffix(".py.tmp")
@@ -163,14 +163,14 @@ def perform_install(
         mode = wrapper_dest.stat().st_mode
         wrapper_dest.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-    print("\n[完了] AudioPlayer のインストールが終わったよ！")
+    print("\n[完了] AudioPlayer のインストールが完了しました。")
     print(f"  対象       : {scope}")
     print(f"  本体       : {script_dest}")
     print(f"  コマンド   : {wrapper_dest}")
 
     bin_dir = str(wrapper_dest.parent)
     if bin_dir not in os.environ.get("PATH", "").split(os.pathsep):
-        print("\n[PATH案内] まだ PATH に入ってないみたい。これ足してね:")
+        print("\n[PATH案内] PATH に入ってないため、実行ができません。パスを追加してください:")
         if is_windows():
             print(f'  setx PATH "%PATH%;{bin_dir}"')
         else:
@@ -188,21 +188,21 @@ def run_wizard(args: argparse.Namespace) -> None:
     print("  質問1: AudioPlayer インストーラーへようこそ")
     print("=" * 56)
     print("  使える入力: N（次へ）/ e（終了）")
-    step1 = ask_choice("  選択してね [N/e]: ", ["N", "e"])
+    step1 = ask_choice("  選択してください [N/e]: ", ["N", "e"])
     if step1 == "e":
-        print("  終了したよ。")
+        print("  終了しました。")
         return
 
     # 質問2: 対象ユーザー
     print("\n" + "=" * 56)
-    print("  質問2: どのユーザーにインストールする？")
+    print("  質問2: どのユーザーにインストールをしますか？")
     print("=" * 56)
     if can_all:
-        print(f"  権限チェック: All / Current 両方いけるよ ({reason})")
-        raw_scope = ask_choice("  入力してね [All/Current]: ", ["All", "Current"])
+        print(f"  権限チェック: All / Current 両方許可されてます ({reason})")
+        raw_scope = ask_choice("  入力してください [All/Current]: ", ["All", "Current"])
         scope = "All" if raw_scope.lower() == "all" else "Current"
     else:
-        print(f"  権限チェック: Current だけ使えるよ ({reason})")
+        print(f"  権限チェック: Current のみ使用できます。 ({reason})")
         raw_scope = input("  入力してね [Current]: ").strip()
         if raw_scope.lower() == "all":
             raise PermissionDeniedError(
