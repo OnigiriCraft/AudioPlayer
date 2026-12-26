@@ -203,26 +203,26 @@ def run_wizard(args: argparse.Namespace) -> None:
         scope = "All" if raw_scope.lower() == "all" else "Current"
     else:
         print(f"  権限チェック: Current のみ使用できます。 ({reason})")
-        raw_scope = input("  入力してね [Current]: ").strip()
+        raw_scope = input("  入力してください [Current]: ").strip()
         if raw_scope.lower() == "all":
             raise PermissionDeniedError(
-                f"権限不足エラー: All は使えないよ ({reason})"
+                f"権限不足エラー: All は使用できません ({reason})"
             )
         if raw_scope.lower() not in ("", "current"):
-            print("  Current として進めるね。")
+            print("  Current として進めます。")
         scope = "Current"
 
     # 質問3: ソース取得元
     print("\n" + "=" * 56)
-    print("  質問3: ソース取得元を選んでね")
+    print("  質問3: ソース取得元を選択してください")
     print("=" * 56)
     print(f"  [1] 同梱の audio_player.py ({'あり' if local_file.is_file() else 'なし'})")
     print(f"  [2] GitHub raw URL ({args.url})")
-    src_choice = ask_choice("  選んでね [1/2]: ", ["1", "2"])
+    src_choice = ask_choice("  選択してください。 [1/2]: ", ["1", "2"])
     source_mode = "local" if src_choice == "1" else "remote"
     source_url = args.url
     if source_mode == "remote":
-        source_url = ask_text("  GitHub raw URL を確認してね", args.url)
+        source_url = ask_text("  GitHub raw URL を確認してください。", args.url)
 
     # 質問4: インストール先ディレクトリ
     print("\n" + "=" * 56)
@@ -243,7 +243,7 @@ def run_wizard(args: argparse.Namespace) -> None:
     make_backup = True
     if script_dest.exists():
         make_backup = ask_yes_no(
-            "  既存ファイルがあるよ。.bak にバックアップする？", default=True
+            "  既存ファイルが存在しているようです。.bak にバックアップをしますか？", default=True
         )
 
     # 質問5: 実行確認
@@ -260,8 +260,8 @@ def run_wizard(args: argparse.Namespace) -> None:
     print(f"  インストール先   : {script_dest}")
     print(f"  コマンドラッパー : {wrapper_dest}")
 
-    if not ask_yes_no("  この内容でインストールする？", default=False):
-        print("  キャンセルしたよ。")
+    if not ask_yes_no("  この内容でインストールをしますか？", default=False):
+        print("  キャンセルしました。")
         return
 
     perform_install(
@@ -282,21 +282,21 @@ def uninstall_app(yes: bool) -> None:
 
     existing = [t for t in targets if t.exists()]
     if not existing:
-        print("消す対象が見つからなかったよ。")
+        print("消す対象が見つかりませんでした。")
         return
 
     print("削除対象:")
     for t in existing:
         print(f"  - {t}")
 
-    if not yes and not ask_yes_no("本当に消す？", default=False):
-        print("キャンセルしたよ。")
+    if not yes and not ask_yes_no("本当に削除しますか？", default=False):
+        print("キャンセルしました。")
         return
 
     for t in existing:
         t.unlink()
         print(f"  削除: {t}")
-    print("アンインストール完了だよ。")
+    print("アンインストールが完了しました。")
 
 
 def main() -> None:
@@ -330,7 +330,7 @@ def main() -> None:
         sys.stderr.write(f"[PERMISSION ERROR] {exc}\n")
         sys.exit(1)
     except KeyboardInterrupt:
-        sys.stderr.write("\n[CANCEL] 中断されたよ……っ。\n")
+        sys.stderr.write("\n[CANCEL] 中断されました。\n")
         sys.exit(130)
     except Exception as exc:
         sys.stderr.write(f"[ERROR] {exc}\n")
