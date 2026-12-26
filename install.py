@@ -1,3 +1,6 @@
+#!/usr/bin/env python3
+"""Interactive text-wizard installer for AudioPlayer."""
+
 from __future__ import annotations
 
 import argparse
