@@ -60,7 +60,7 @@ def parse_position_seconds(pos: str) -> float:
     """0:00:00 / MM:SS / 秒数(小数可) を秒(float)に変換"""
     raw = pos.strip()
     if not raw:
-        raise ValueError("再生位置が空だよ。")
+        raise ValueError("再生位置が入力されていません。")
 
     parts = raw.split(":")
     if len(parts) == 1:
@@ -69,22 +69,22 @@ def parse_position_seconds(pos: str) -> float:
         minutes = int(parts[0])
         seconds = float(parts[1])
         if minutes < 0:
-            raise ValueError("分は0以上にしてね。")
+            raise ValueError("分は0以上にしてください。")
         val = minutes * 60 + seconds
     elif len(parts) == 3:
         hours = int(parts[0])
         minutes = int(parts[1])
         seconds = float(parts[2])
         if hours < 0 or minutes < 0:
-            raise ValueError("時・分は0以上にしてね。")
+            raise ValueError("時・分は0以上にしてください。")
         val = hours * 3600 + minutes * 60 + seconds
     else:
-        raise ValueError(f"非対応の再生位置フォーマットだよ: {pos}")
+        raise ValueError(f"非対応の再生位置フォーマットです: {pos}")
 
     if not (val == val and val != float("inf")):
-        raise ValueError("再生位置の数値が不正だよ。")
+        raise ValueError("再生位置の数値が不正です。")
     if val < 0:
-        raise ValueError("再生位置は0以上にしてね。")
+        raise ValueError("再生位置は0以上にしてくださお。")
     return val
 
 
@@ -92,7 +92,7 @@ def parse_seek_delta(delta: str) -> float:
     """+10 / -5 / 15.5 のような相対シーク秒数をパース"""
     raw = delta.strip()
     if not raw:
-        raise ValueError("シーク幅が空だよ。")
+        raise ValueError("シーク幅が入力されていません。")
     sign = 1.0
     if raw.startswith("+"):
         raw = raw[1:]
@@ -129,7 +129,7 @@ def resolve_audio_target(target: str) -> tuple[Path, list[Path]]:
         files = collect_playlist(resolved_dir)
         if files:
             return files[0], files
-        raise FileNotFoundError(f"ディレクトリ内にオーディオファイルが見つからないよ: {resolved_dir}")
+        raise FileNotFoundError(f"ディレクトリ内にオーディオファイルが見つかりません: {resolved_dir}")
 
     raise FileNotFoundError(f"オーディオファイルが見つかりません: {target}")
 
@@ -190,7 +190,7 @@ def save_state(audio_path: Path, state: dict) -> None:
                 tmp.unlink()
             except OSError:
                 pass
-        sys.stderr.write(f"[WARN] 状態ファイルの保存に失敗したよ: {exc}\n")
+        sys.stderr.write(f"[WARN] 状態ファイルの保存に失敗しました: {exc}\n")
 
 
 def is_pid_alive(pid: int | None) -> bool:
@@ -274,9 +274,9 @@ def _popen_detached(args: list[str], backend_name: str) -> int:
         proc = subprocess.Popen(args, **kwargs)
         return proc.pid
     except FileNotFoundError as exc:
-        raise AudioPlayerError(f"{backend_name} が見つからないよ: {exc}") from exc
+        raise AudioPlayerError(f"{backend_name} が見つかりません: {exc}") from exc
     except OSError as exc:
-        raise AudioPlayerError(f"{backend_name} の起動に失敗したよ: {exc}") from exc
+        raise AudioPlayerError(f"{backend_name} の起動に失敗しました: {exc}") from exc
 
 
 def spawn_player_process(
@@ -292,7 +292,7 @@ def spawn_player_process(
                 check=False,
             )
         except OSError as exc:
-            raise AudioPlayerError(f"termux-media-player の実行に失敗したよ: {exc}") from exc
+            raise AudioPlayerError(f"termux-media-player の実行に失敗しました: {exc}") from exc
         if res.returncode != 0:
             raise AudioPlayerError(
                 f"termux-media-player 再生エラー: {res.stderr.strip() or res.returncode}"
@@ -366,7 +366,7 @@ def stop_player_process(state: dict) -> None:
         try:
             os.kill(pid, signal.SIGTERM)
         except (ProcessLookupError, PermissionError, OSError) as exc:
-            sys.stderr.write(f"[WARN] プロセス停止時に警告が出たよ: {exc}\n")
+            sys.stderr.write(f"[WARN] プロセス停止時に警告が発生しました: {exc}\n")
     state["pid"] = None
 
 
@@ -385,7 +385,7 @@ def pause_player_process(state: dict) -> None:
         try:
             os.kill(pid, signal.SIGSTOP)
         except (ProcessLookupError, PermissionError, OSError) as exc:
-            sys.stderr.write(f"[WARN] 一時停止シグナル送信に失敗したよ: {exc}\n")
+            sys.stderr.write(f"[WARN] 一時停止シグナル送信に失敗しました: {exc}\n")
 
 
 def resume_player_process(audio_path: Path, state: dict) -> None:
