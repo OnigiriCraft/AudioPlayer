@@ -12,6 +12,9 @@ import sys
 import urllib.request
 from pathlib import Path
 
+if os.name == "nt" or sys.platform.startswith("win"):
+    import winreg
+
 RAW_SCRIPT_URL = (
     "https://raw.githubusercontent.com/OnigiriCraft/AudioPlayer/main/audio_player.py"
 )
@@ -76,6 +79,126 @@ def default_paths(scope: str) -> tuple[Path, Path]:
     )
 
 
+def default_shell_profile() -> Path:
+    bashrc = Path.home() / ".bashrc"
+    if bashrc.exists() or is_termux() or os.name == "posix":
+        return bashrc
+    return Path.home() / ".profile"
+
+
+def _normalize_path_entry(entry: str) -> str:
+    cleaned = entry.strip().strip('"')
+    if not cleaned:
+        return ""
+    if is_windows():
+        return os.path.normcase(os.path.normpath(cleaned))
+    return os.path.normpath(cleaned)
+
+
+def _read_windows_user_path() -> tuple[str, int]:
+    if not is_windows():
+        return "", 0
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, r"Environment", 0, winreg.KEY_READ
+        ) as key:
+            val, reg_type = winreg.QueryValueEx(key, "PATH")
+            return str(val or ""), int(reg_type)
+    except FileNotFoundError:
+        return "", winreg.REG_EXPAND_SZ
+
+
+def is_in_path(bin_dir: Path, extra_user_path: str = "") -> bool:
+    target = _normalize_path_entry(str(bin_dir))
+    if not target:
+        return False
+    entries = os.environ.get("PATH", "").split(os.pathsep)
+    if extra_user_path:
+        sep = ";" if is_windows() else os.pathsep
+        entries.extend(extra_user_path.split(sep))
+    return any(_normalize_path_entry(e) == target for e in entries)
+
+
+def _broadcast_environment_change() -> None:
+    if not is_windows():
+        return
+    HWND_BROADCAST = 0xFFFF
+    WM_SETTINGCHANGE = 0x001A
+    SMTO_ABORTIFHUNG = 0x0002
+    result = ctypes.c_ulong()
+    ctypes.windll.user32.SendMessageTimeoutW(
+        HWND_BROADCAST,
+        WM_SETTINGCHANGE,
+        0,
+        "Environment",
+        SMTO_ABORTIFHUNG,
+        5000,
+        ctypes.byref(result),
+    )
+
+
+def register_windows_user_path(bin_dir: Path) -> bool:
+    if not is_windows():
+        return False
+
+    bin_str = str(bin_dir.resolve())
+    with winreg.OpenKey(
+        winreg.HKEY_CURRENT_USER,
+        r"Environment",
+        0,
+        winreg.KEY_READ | winreg.KEY_WRITE,
+    ) as key:
+        try:
+            raw_value, reg_type = winreg.QueryValueEx(key, "PATH")
+        except FileNotFoundError:
+            raw_value, reg_type = "", winreg.REG_EXPAND_SZ
+
+        existing = str(raw_value or "")
+        if is_in_path(bin_dir, existing):
+            return False
+
+        parts = [p for p in existing.split(";") if p.strip()]
+        parts.append(bin_str)
+        new_value = ";".join(parts)
+        store_type = (
+            reg_type
+            if reg_type in (winreg.REG_SZ, winreg.REG_EXPAND_SZ)
+            else winreg.REG_EXPAND_SZ
+        )
+        winreg.SetValueEx(key, "PATH", 0, store_type, new_value)
+
+    _broadcast_environment_change()
+    return True
+
+
+def register_posix_profile_path(bin_dir: Path, profile_path: Path) -> bool:
+    bin_str = str(bin_dir)
+    export_line = f'export PATH="{bin_str}:$PATH"'
+    existing = profile_path.read_text(encoding="utf-8") if profile_path.exists() else ""
+    if export_line in existing or bin_str in existing:
+        return False
+
+    profile_path.parent.mkdir(parents=True, exist_ok=True)
+    with profile_path.open("a", encoding="utf-8") as f:
+        if existing and not existing.endswith("\n"):
+            f.write("\n")
+        f.write(f"{export_line}\n")
+    return True
+
+
+def apply_path_registration(bin_dir: Path, profile_path: Path) -> tuple[bool, str]:
+    if is_windows():
+        changed = register_windows_user_path(bin_dir)
+        if changed:
+            return True, "ユーザー環境変数 PATH (HKCU\\Environment) に登録しました。新しいターミナルを開き直してください。"
+        return False, "ユーザー環境変数 PATH に既に登録済みです。"
+
+    changed = register_posix_profile_path(bin_dir, profile_path)
+    if changed:
+        return True, f"{profile_path} に登録しました。反映: source {profile_path}"
+    return False, f"{profile_path} に既に登録済みです。"
+
+
 def ask_choice(prompt: str, choices: list[str]) -> str:
     lower_map = {c.lower(): c for c in choices}
     while True:
@@ -125,6 +248,8 @@ def perform_install(
     script_dest: Path,
     wrapper_dest: Path,
     make_backup: bool = True,
+    register_path: bool = False,
+    profile_path: Path | None = None,
 ) -> None:
     if scope == "All":
         allowed, reason = can_install_for_all_users()
@@ -163,19 +288,29 @@ def perform_install(
         mode = wrapper_dest.stat().st_mode
         wrapper_dest.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
+    bin_dir = wrapper_dest.parent
+    target_profile = profile_path or default_shell_profile()
+    path_updated = False
+    path_message = ""
+
+    if register_path:
+        path_updated, path_message = apply_path_registration(bin_dir, target_profile)
+
     print("\n[完了] AudioPlayer のインストールが完了しました。")
     print(f"  対象       : {scope}")
     print(f"  本体       : {script_dest}")
     print(f"  コマンド   : {wrapper_dest}")
+    if register_path:
+        print(f"  PATH登録   : {path_message}")
 
-    bin_dir = str(wrapper_dest.parent)
-    if bin_dir not in os.environ.get("PATH", "").split(os.pathsep):
+    user_path_extra = _read_windows_user_path()[0] if is_windows() else ""
+    if not path_updated and not is_in_path(bin_dir, user_path_extra):
         print("\n[PATH案内] PATH に入ってないため、実行ができません。パスを追加してください:")
         if is_windows():
             print(f'  setx PATH "%PATH%;{bin_dir}"')
         else:
-            print(f'  echo \'export PATH="{bin_dir}:$PATH"\' >> ~/.bashrc')
-            print("  source ~/.bashrc")
+            print(f'  echo \'export PATH="{bin_dir}:$PATH"\' >> {target_profile}')
+            print(f"  source {target_profile}")
 
 
 def run_wizard(args: argparse.Namespace) -> None:
@@ -204,7 +339,7 @@ def run_wizard(args: argparse.Namespace) -> None:
     else:
         print(f"  権限チェック: Current のみ使用できます。 ({reason})")
         raw_scope = input("  入力してください [Current]: ").strip()
-        if raw_scope.lower() == "all":
+        if raw_scope.lower() in ("all", "alluser", "allusers", "all_user", "all_users"):
             raise PermissionDeniedError(
                 f"権限不足エラー: All は使用できません ({reason})"
             )
@@ -246,6 +381,24 @@ def run_wizard(args: argparse.Namespace) -> None:
             "  既存ファイルが存在しているようです。.bak にバックアップをしますか？", default=True
         )
 
+    # 質問6: PATH 登録の確認
+    print("\n" + "=" * 56)
+    print("  質問6: パスを登録しますか？")
+    print("=" * 56)
+    bin_dir = wrapper_dest.parent
+    user_path_extra = _read_windows_user_path()[0] if is_windows() else ""
+    already_in_path = is_in_path(bin_dir, user_path_extra)
+    profile_path = Path(r"HKCU\Environment") if is_windows() else default_shell_profile()
+
+    if already_in_path:
+        print(f"  すでに PATH に含まれています: {bin_dir}")
+        register_path = False
+    else:
+        target_desc = "ユーザー環境変数 PATH (HKCU\\Environment)" if is_windows() else str(profile_path)
+        print(f"  対象ディレクトリ : {bin_dir}")
+        print(f"  登録先           : {target_desc}")
+        register_path = ask_yes_no("  PATH に登録しますか？", default=True)
+
     # 質問5: 実行確認
     print("\n" + "=" * 56)
     print("  質問5: 実行内容の確認")
@@ -259,6 +412,10 @@ def run_wizard(args: argparse.Namespace) -> None:
     )
     print(f"  インストール先   : {script_dest}")
     print(f"  コマンドラッパー : {wrapper_dest}")
+    if already_in_path:
+        print("  PATH登録         : スキップ（登録済み）")
+    else:
+        print(f"  PATH登録         : {'する' if register_path else 'しない'} ({profile_path})")
 
     if not ask_yes_no("  この内容でインストールをしますか？", default=False):
         print("  キャンセルしました。")
@@ -271,6 +428,8 @@ def run_wizard(args: argparse.Namespace) -> None:
         script_dest=script_dest,
         wrapper_dest=wrapper_dest,
         make_backup=make_backup,
+        register_path=register_path,
+        profile_path=profile_path,
     )
 
 
@@ -303,6 +462,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Interactive AudioPlayer Installer")
     parser.add_argument("--url", default=RAW_SCRIPT_URL, help="GitHub raw audio_player.py URL")
     parser.add_argument("--yes", action="store_true", help="Non-interactive install with defaults")
+    parser.add_argument("--no-path", action="store_true", help="Skip automatic PATH registration in --yes mode")
     parser.add_argument("--uninstall", action="store_true", help="Uninstall AudioPlayer")
     args = parser.parse_args()
 
@@ -322,6 +482,8 @@ def main() -> None:
                 script_dest=script_dest,
                 wrapper_dest=wrapper_dest,
                 make_backup=True,
+                register_path=not args.no_path,
+                profile_path=default_shell_profile(),
             )
             return
 
