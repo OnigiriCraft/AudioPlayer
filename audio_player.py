@@ -12,13 +12,17 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 UPDATE_MANIFEST_URL = (
     "https://raw.githubusercontent.com/OnigiriCraft/AudioPlayer/main/version.json"
+)
+INSTALLER_DEFAULT_URL = (
+    "https://raw.githubusercontent.com/OnigiriCraft/AudioPlayer/main/install.py"
 )
 
 STATE_DIR = Path.home() / ".audio_player"
@@ -706,8 +710,69 @@ def interactive_tui(
         print()
 
 
+def _download_bytes(url: str, timeout: int = 15, label: str = "ファイル") -> bytes:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            return resp.read()
+    except Exception as exc:
+        raise AudioPlayerError(f"{label}のダウンロードに失敗しました: {exc}") from exc
+
+
+def _verify_sha256(data: bytes, expected_sha256: str, label: str) -> None:
+    expected = expected_sha256.strip().lower()
+    if expected.startswith("sha256:"):
+        expected = expected.removeprefix("sha256:")
+    if not expected:
+        return
+    actual = hashlib.sha256(data).hexdigest().lower()
+    if actual != expected:
+        raise AudioPlayerError(
+            f"{label}の SHA-256 が一致しません (期待: {expected}, 実際: {actual})"
+        )
+
+
+def _run_installer_from_manifest(manifest: dict, remote_ver: str) -> None:
+    files_map = manifest.get("files")
+    installer_url = ""
+    installer_sha256 = ""
+
+    if isinstance(files_map, dict):
+        inst_meta = files_map.get("install.py")
+        if isinstance(inst_meta, dict):
+            installer_url = str(inst_meta.get("url", "")).strip()
+            installer_sha256 = str(inst_meta.get("sha256", "")).strip().lower()
+
+    if not installer_url:
+        installer_url = str(manifest.get("installer_url", "")).strip()
+        installer_sha256 = str(manifest.get("installer_sha256", "")).strip().lower()
+
+    if not installer_url:
+        installer_url = INSTALLER_DEFAULT_URL
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="audioplayer_installer_"))
+    try:
+        installer_path = tmp_dir / "install.py"
+        installer_bytes = _download_bytes(installer_url, timeout=20, label="install.py")
+        _verify_sha256(installer_bytes, installer_sha256, "install.py")
+        installer_path.write_bytes(installer_bytes)
+
+        cmd = [sys.executable, str(installer_path), "--yes"]
+        env = os.environ.copy()
+        env["AUDIOPLAYER_TARGET_VERSION"] = remote_ver
+
+        proc = subprocess.run(cmd, cwd=str(tmp_dir), env=env, check=False)
+        if proc.returncode != 0:
+            raise AudioPlayerError(
+                f"install.py --yes が失敗しました (exit={proc.returncode})"
+            )
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 def check_and_update(
-    manifest_url: str = UPDATE_MANIFEST_URL, apply: bool = True
+    manifest_url: str = UPDATE_MANIFEST_URL,
+    apply: bool = True,
+    use_installer: bool = True,
 ) -> None:
     try:
         with urllib.request.urlopen(manifest_url, timeout=8) as resp:
@@ -722,8 +787,8 @@ def check_and_update(
     download_url = str(manifest.get("url", "")).strip()
     expected_sha256 = str(manifest.get("sha256", "")).strip().lower()
 
-    if not remote_ver or not download_url:
-        raise AudioPlayerError("version.json に version か url がありません。")
+    if not remote_ver:
+        raise AudioPlayerError("version.json に version がありません。")
 
     if parse_version(remote_ver) <= parse_version(APP_VERSION):
         print(f"[UPDATE] 最新版です (現在: v{APP_VERSION} / 最新: v{remote_ver})")
@@ -733,18 +798,16 @@ def check_and_update(
     if not apply:
         return
 
-    try:
-        with urllib.request.urlopen(download_url, timeout=15) as resp:
-            new_bytes = resp.read()
-    except Exception as exc:
-        raise AudioPlayerError(f"ダウンロードに失敗しました: {exc}") from exc
+    if use_installer:
+        _run_installer_from_manifest(manifest, remote_ver)
+        print(f"[UPDATE] install.py --yes 経由で v{remote_ver} へ更新しました")
+        return
 
-    if expected_sha256:
-        actual = hashlib.sha256(new_bytes).hexdigest().lower()
-        if actual != expected_sha256:
-            raise AudioPlayerError(
-                f"SHA-256 が一致しません (期待: {expected_sha256}, 実際: {actual})"
-            )
+    if not download_url:
+        raise AudioPlayerError("version.json に url がありません。")
+
+    new_bytes = _download_bytes(download_url, timeout=15, label="audio_player.py")
+    _verify_sha256(new_bytes, expected_sha256, "audio_player.py")
 
     script_path = Path(__file__).resolve()
     backup_path = script_path.with_suffix(".py.bak")
