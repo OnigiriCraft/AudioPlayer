@@ -1,8 +1,12 @@
 {
   "version": "1.1.1",
   "url": "https://raw.githubusercontent.com/OnigiriCraft/AudioPlayer/main/audio_player.py",
-  "sha256": "f95c1232962503d307c989e81fbbac16c01994722073fe67f6a5782ef685676f",
+  "sha256": "3f857711bc9c9e70a5b8f89f75080c6614c7c43306d6c25fd873c8b4d824bda9",
   "files": {
+    "install.py": {
+      "url": "https://raw.githubusercontent.com/OnigiriCraft/AudioPlayer/main/install.py",
+      "sha256": "971cbb2f31830ba21ae9491601f1a42f696d25be8f77cad27b7b84ced67bf21a"
+    },
     "uninstaller.py": {
       "url": "https://raw.githubusercontent.com/OnigiriCraft/AudioPlayer/main/uninstaller.py",
       "sha256": "b019e6cd4acf727d3e5fa8e582f221f1beaf4eed29e922bb10279bb02f1536df"
