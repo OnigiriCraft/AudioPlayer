@@ -84,7 +84,7 @@ def parse_position_seconds(pos: str) -> float:
     if not (val == val and val != float("inf")):
         raise ValueError("再生位置の数値が不正です。")
     if val < 0:
-        raise ValueError("再生位置は0以上にしてくださお。")
+        raise ValueError("再生位置は0以上にしてください。")
     return val
 
 
@@ -158,9 +158,98 @@ def default_state(audio_path: Path, playlist: list[Path] | None = None) -> dict:
     }
 
 
+def is_pid_alive(pid: int | None) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+
+    if is_windows():
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        handle = ctypes.windll.kernel32.OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION, False, pid
+        )
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if not ctypes.windll.kernel32.GetExitCodeProcess(
+                handle, ctypes.byref(exit_code)
+            ):
+                return False
+            return exit_code.value == STILL_ACTIVE
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+    # Linux / Termux でのゾンビプロセス除外
+    stat_path = Path(f"/proc/{pid}/stat")
+    try:
+        raw = stat_path.read_text(encoding="utf-8", errors="replace")
+        rparen = raw.rfind(")")
+        if rparen != -1:
+            fields = raw[rparen + 2 :].split()
+            if fields and fields[0] == "Z":
+                return False
+    except OSError:
+        pass
+
+    return True
+
+
+def current_elapsed(state: dict) -> float:
+    now = time.time()
+    elapsed = float(state.get("elapsed", 0.0))
+    if state.get("status") == "playing":
+        elapsed += max(0.0, now - float(state.get("updated_at", now)))
+    duration = max(1.0, float(state.get("duration", 180.0)))
+    return min(elapsed, duration)
+
+
+def sync_state_liveness(audio_path: Path, state: dict, persist: bool = True) -> tuple[dict, bool]:
+    """PID生存状態と status の不整合（ゴースト状態）を検出し、必要なら自動補正する。"""
+    backend = state.get("backend")
+    pid = state.get("pid")
+    status = state.get("status", "stopped")
+
+    # termux-media-player は常駐PIDを持たないため除外
+    if backend == "termux":
+        return state, True
+
+    if pid is None:
+        alive = False
+    else:
+        alive = is_pid_alive(pid)
+
+    changed = False
+    if pid is not None and not alive:
+        state["pid"] = None
+        changed = True
+
+    if status == "playing" and not alive:
+        state["elapsed"] = current_elapsed(state)
+        state["status"] = "stopped"
+        changed = True
+
+    if changed and persist:
+        save_state(audio_path, state)
+
+    return state, alive
+
+
 def load_state(audio_path: Path, playlist: list[Path] | None = None) -> dict:
     sf = state_file_for(audio_path)
     base = default_state(audio_path, playlist)
+    merged = base
     if sf.exists():
         try:
             data = json.loads(sf.read_text(encoding="utf-8"))
@@ -168,10 +257,11 @@ def load_state(audio_path: Path, playlist: list[Path] | None = None) -> dict:
                 merged = {**base, **data}
                 if playlist:
                     merged["playlist"] = [str(x) for x in playlist]
-                return merged
         except (OSError, json.JSONDecodeError):
-            pass
-    return base
+            merged = base
+
+    synced, _ = sync_state_liveness(audio_path, merged, persist=True)
+    return synced
 
 
 def save_state(audio_path: Path, state: dict) -> None:
@@ -191,20 +281,6 @@ def save_state(audio_path: Path, state: dict) -> None:
             except OSError:
                 pass
         sys.stderr.write(f"[WARN] 状態ファイルの保存に失敗しました: {exc}\n")
-
-
-def is_pid_alive(pid: int | None) -> bool:
-    if not pid or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
 
 
 def probe_duration_seconds(audio_path: Path) -> float:
@@ -379,7 +455,6 @@ def pause_player_process(state: dict) -> None:
         except OSError:
             pass
     elif is_windows():
-        # Windows では SIGSTOP が使えないため、プロセスを停止して経過位置から再開する
         stop_player_process(state)
     elif is_pid_alive(pid) and hasattr(signal, "SIGSTOP"):
         try:
@@ -403,16 +478,7 @@ def resume_player_process(audio_path: Path, state: dict) -> None:
         try:
             os.kill(pid, signal.SIGCONT)
         except (ProcessLookupError, PermissionError, OSError) as exc:
-            sys.stderr.write(f"[WARN] 再開シグナル送信に失敗したよ: {exc}\n")
-
-
-def current_elapsed(state: dict) -> float:
-    now = time.time()
-    elapsed = float(state.get("elapsed", 0.0))
-    if state.get("status") == "playing":
-        elapsed += max(0.0, now - float(state.get("updated_at", now)))
-    duration = max(1.0, float(state.get("duration", 180.0)))
-    return min(elapsed, duration)
+            sys.stderr.write(f"[WARN] 再開シグナル送信に失敗しました: {exc}\n")
 
 
 def do_play(
@@ -430,6 +496,7 @@ def do_play(
         start_pos is None
         and state.get("status") == "paused"
         and state.get("backend") == backend
+        and (backend == "termux" or is_pid_alive(state.get("pid")) or is_windows())
     ):
         resume_player_process(audio_path, state)
         state["status"] = "playing"
@@ -646,23 +713,23 @@ def check_and_update(
         with urllib.request.urlopen(manifest_url, timeout=8) as resp:
             manifest = json.loads(resp.read().decode("utf-8"))
     except Exception as exc:
-        raise AudioPlayerError(f"更新情報の取得に失敗したよ: {exc}") from exc
+        raise AudioPlayerError(f"更新情報の取得に失敗しました: {exc}") from exc
 
     if not isinstance(manifest, dict):
-        raise AudioPlayerError("version.json の形式が不正だよ。")
+        raise AudioPlayerError("version.json の形式が不正です。")
 
     remote_ver = str(manifest.get("version", "")).strip()
     download_url = str(manifest.get("url", "")).strip()
     expected_sha256 = str(manifest.get("sha256", "")).strip().lower()
 
     if not remote_ver or not download_url:
-        raise AudioPlayerError("version.json に version か url がないよ。")
+        raise AudioPlayerError("version.json に version か url がありません。")
 
     if parse_version(remote_ver) <= parse_version(APP_VERSION):
-        print(f"[UPDATE] 最新版だよ (現在: v{APP_VERSION} / 最新: v{remote_ver})")
+        print(f"[UPDATE] 最新版です (現在: v{APP_VERSION} / 最新: v{remote_ver})")
         return
 
-    print(f"[UPDATE] 新バージョンが見つかったよ: v{APP_VERSION} -> v{remote_ver}")
+    print(f"[UPDATE] 新バージョンが見つかりました: v{APP_VERSION} -> v{remote_ver}")
     if not apply:
         return
 
@@ -670,13 +737,13 @@ def check_and_update(
         with urllib.request.urlopen(download_url, timeout=15) as resp:
             new_bytes = resp.read()
     except Exception as exc:
-        raise AudioPlayerError(f"ダウンロードに失敗したよ: {exc}") from exc
+        raise AudioPlayerError(f"ダウンロードに失敗しました: {exc}") from exc
 
     if expected_sha256:
         actual = hashlib.sha256(new_bytes).hexdigest().lower()
         if actual != expected_sha256:
             raise AudioPlayerError(
-                f"SHA-256 が一致しないよ (期待: {expected_sha256}, 実際: {actual})"
+                f"SHA-256 が一致しません (期待: {expected_sha256}, 実際: {actual})"
             )
 
     script_path = Path(__file__).resolve()
@@ -694,9 +761,9 @@ def check_and_update(
                 tmp_path.unlink()
             except OSError:
                 pass
-        raise AudioPlayerError(f"ファイル更新に失敗したよ: {exc}") from exc
+        raise AudioPlayerError(f"ファイル更新に失敗しました: {exc}") from exc
 
-    print(f"[UPDATE] v{remote_ver} に更新したよ！(バックアップ: {backup_path.name})")
+    print(f"[UPDATE] v{remote_ver} に更新しました (バックアップ: {backup_path.name})")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -754,18 +821,19 @@ def main() -> None:
         return
 
     if not args.target:
-        raise ValueError("オーディオファイルのパスを指定してね (例: AudioPlayer song.mp3)")
+        raise ValueError("オーディオファイルのパスを指定してください (例: AudioPlayer song.mp3)")
 
     audio_path, playlist = resolve_audio_target(args.target)
 
     if args.status:
         state = load_state(audio_path, playlist)
+        _, alive = sync_state_liveness(audio_path, state, persist=False)
         print(
             json.dumps(
                 {
                     **state,
                     "elapsed": round(current_elapsed(state), 2),
-                    "alive": is_pid_alive(state.get("pid")),
+                    "alive": alive,
                 },
                 indent=2,
                 ensure_ascii=False,
@@ -827,7 +895,7 @@ if __name__ == "__main__":
         sys.stderr.write(f"[INPUT ERROR] {exc}\n")
         sys.exit(2)
     except KeyboardInterrupt:
-        sys.stderr.write("\n[INFO] 中断されたよ……っ。\n")
+        sys.stderr.write("\n[INFO] 中断されました。\n")
         sys.exit(130)
     except Exception as exc:
         sys.stderr.write(f"[UNEXPECTED ERROR] {type(exc).__name__}: {exc}\n")
