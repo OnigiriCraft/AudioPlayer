@@ -1,5 +1,11 @@
 {
   "version": "1.1.0",
   "url": "https://raw.githubusercontent.com/OnigiriCraft/AudioPlayer/main/audio_player.py",
-  "sha256": ""
+  "sha256": "",
+  "files": {
+    "uninstaller.py": {
+      "url": "https://raw.githubusercontent.com/OnigiriCraft/AudioPlayer/main/uninstaller.py",
+      "sha256": ""
+    }
+  }
 }
